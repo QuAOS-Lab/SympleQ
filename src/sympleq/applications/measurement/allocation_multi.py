@@ -6,6 +6,7 @@ from sympleq.applications.measurement.covariance_graph import graph
 from sympleq.core.circuits import Circuit
 from sympleq.core.circuits.gates import GATES
 from sympleq.utils import bases_to_int
+from sympleq.applications.measurement.mcmc_multi import bases_to_int
 
 # Convenience aliases
 H = GATES.H
@@ -202,7 +203,7 @@ def construct_diagonalization_circuit(P: PauliSum, aa: list[int], D={}) -> tuple
         P1 = P.copy()
         P1._delete_paulis([i for i in range(P.n_paulis()) if i not in aa])
         # add products
-        k_dict = {str(j0): [(a0, a0,1,1, P1.phases[j0])] for j0, a0 in enumerate(aa)}
+        k_dict = {str(j0): [(a0, a0, 1, 1, P1.phases[j0])] for j0, a0 in enumerate(aa)}
         for j0, a0 in enumerate(aa):
             for j1, a1 in enumerate(aa):
                 if j0 != j1:
@@ -441,7 +442,7 @@ def update_data(d: int, xxx: list[list[int]], rr: list[np.ndarray], X: np.ndarra
             for a0, a1, A, B, s1 in k_dict[str(j0)]:
                 if (phases1[j0] + s1) % 2 == 1:
                     raise Exception('Odd phase detected for sorting into data matrix')
-                exp_id = bases_to_int([A - 1, B - 1], [d - 1, d - 1])
+                exp_id = bases_to_int(np.array([A - 1, B - 1]), np.array([d - 1, d - 1]))
                 X[a0, a1, d * exp_id + int(s0 + (phases1[j0] + s1) / 2) % d] += 1
     return X
 

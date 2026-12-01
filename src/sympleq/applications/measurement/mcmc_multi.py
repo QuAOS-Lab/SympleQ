@@ -2,10 +2,38 @@
 import numpy as np
 from numba import jit, prange
 
-from sympleq.utils import bases_to_int
-
 # GENERAL MONTE-CARLO FUNCTIONS (USED ALL THROUGHOUT)
 
+@jit(nopython=True)
+def bases_to_int(base, dimensions) -> int:
+    """
+    Converts a list of integers (base) given the dimensions to an integer. Base can be thought of as a number
+    in basis of the dimensions which is converted to a number in base 10.
+
+    The base is a list of integers, where the i-th element is the value
+    in the i-th dimension. The dimensions parameter is a list of integers,
+    where the i-th element is the size of the i-th dimension.
+
+    The function returns the integer that corresponds to the input base in
+    the given dimensions.
+
+    Parameters
+    ----------
+    base : list of int
+        The base to be converted.
+    dimensions : list of int
+        The dimensions of the base.
+
+    Returns
+    -------
+    int
+        The integer that corresponds to the input base in the given
+        dimensions.
+    """
+    d = len(dimensions) - 1
+    number = base[d] + sum([base[d - qudit] * np.prod(dimensions[d - 1 - qudit:])
+                            for qudit in range(1, len(dimensions))])
+    return number
 
 @jit(nopython=True)
 def xi(a: int, d: int) -> complex:
@@ -75,7 +103,7 @@ def get_p_matrix(d: int) -> np.ndarray:
             if A == 0 and B == 0:
                 continue
             # Combine A and B into a single index k
-            k = bases_to_int([A, B], [d, d]) - 1
+            k = bases_to_int(np.array([A, B]), np.array([d, d])) - 1
 
             # for all probabilities of one operator with [A, B]
             for mu in range(d):
@@ -100,8 +128,8 @@ def get_psi(p: np.ndarray, d: int) -> np.ndarray:
         np.ndarray: The state vector psi of size d^2.
     """
     two_qudit_probabilities = np.zeros(d**2, dtype=np.complex128)
-    id_A = bases_to_int([d-1, 0], [d, d]) - 1
-    id_B = bases_to_int([0, 1], [d, d]) - 1
+    id_A = bases_to_int(np.array([d-1, 0]), np.array([d, d])) - 1
+    id_B = bases_to_int(np.array([0, 1]), np.array([d, d])) - 1
     for i in range(d):
         for j in range(d):
             two_qudit_probabilities[i * d + j] = p[id_A * d + i] * p[id_B * d + j]
@@ -139,13 +167,13 @@ def mcmc_starting_point(d: int, c: np.ndarray, A: np.ndarray) -> tuple[np.ndarra
     Returns:
         tuple: Probability distribution and the corresponding quantum state vector psi.
     """
-    id_A = bases_to_int([d-1, 0], [d, d]) - 1
-    id_B = bases_to_int([0, 1], [d, d]) - 1
+    id_A = bases_to_int(np.array([d-1, 0]), np.array([d, d])) - 1
+    id_B = bases_to_int(np.array([0, 1]), np.array([d, d])) - 1
 
-    p_try = np.zeros(len(c))
+    p_try = np.zeros(len(c), dtype=np.float64)
     for i in range(d):
-        p_try[id_A * d + i] = (c[id_A * d + i] + 1) / np.sum(c[id_A * d + i] + 1)
-        p_try[id_B * d + i] = (c[id_B * d + i] + 1) / np.sum(c[id_B * d + i] + 1)
+        p_try[id_A * d + i] = (c[id_A * d + i] + 1) / np.sum(c[id_A * d: (id_A+1) * d] + 1)
+        p_try[id_B * d + i] = (c[id_B * d + i] + 1) / np.sum(c[id_B * d: (id_B+1) * d] + 1)
 
     psi = get_psi(p_try, d)
     p = get_p(psi, A)
@@ -214,9 +242,9 @@ def mcmc_covariance_estimate(grid: np.ndarray, d: int) -> complex:
     Returns:
         float: Estimated covariance of the Paulis.
     """
-    k_index = bases_to_int([d-1, 1], [d, d]) - 1
-    a_index = bases_to_int([d-1, 0], [d, d]) - 1
-    b_index = bases_to_int([0, 1], [d, d]) - 1
+    k_index = bases_to_int(np.array([d-1, 1]), np.array([d, d])) - 1
+    a_index = bases_to_int(np.array([d-1, 0]), np.array([d, d])) - 1
+    b_index = bases_to_int(np.array([0, 1]), np.array([d, d])) - 1
     Pk_est = np.sum(np.array([xi(i, d) * np.mean(grid[:, k_index * d + i]) for i in range(d)]))
     PiPj_est = np.sum(np.array([[xi(-i, d) * xi(j, d) * np.mean(grid[:, a_index * d + i] * grid[:, b_index * d + j])
                       for i in range(d)] for j in range(d)]))
@@ -329,13 +357,13 @@ def mcmc_integration(N: int, psi_list: list[np.ndarray], p_list: list[np.ndarray
         tuple: Grid of Monte Carlo samples and the burn-in cutoff index.
     """
     N_chain = len(p_list)
-    grid = np.zeros((N, 3 * d, N_chain))
+    grid = np.zeros((N, (d**2 - 1)*d, N_chain))
     BI_cond = False
     runs = 0
     N_low = 0
 
     while not BI_cond and len(grid[:, 0, 0]) < N_max:
-        grid_new = np.zeros((N, 3 * d, N_chain))
+        grid_new = np.zeros((N, (d**2 - 1)*d, N_chain))
 
         for ic in range(N_chain):
             for j in range(N):
@@ -356,7 +384,7 @@ def mcmc_integration(N: int, psi_list: list[np.ndarray], p_list: list[np.ndarray
 @jit(nopython=True)
 def get_alpha(p_list: list[np.ndarray], psi_list: list[np.ndarray], d: int, A: np.ndarray,
               c: np.ndarray, N_chain: int, Q_alpha_test=True, target_accept=0.25,
-              N_accepts=30, b=10, run_max=1000) -> tuple[list[np.ndarray], list[np.ndarray], float]:
+              N_accepts=30, b=10, run_max=100) -> tuple[list[np.ndarray], list[np.ndarray], np.float64]:
     # initial guess for alpha
     """
     Tuning function for the Metropolis-Hastings Monte Carlo algorithm. Tunes the alpha parameter for better
@@ -378,9 +406,9 @@ def get_alpha(p_list: list[np.ndarray], psi_list: list[np.ndarray], d: int, A: n
     Returns:
         tuple: Lists of probability distributions, lists of psi quantum states, and the optimal alpha value.
     """
-    ns = np.concatenate((c[0:d], c[d:2 * d], c[2 * d:3 * d]))
-    alpha = 1 - 1 / np.min(ns[:3]) if np.min(ns) != 0 else 0
-    alpha_list = np.array([alpha] * N_chain)
+    # ns = np.concatenate((c[0:d], c[d:2 * d], c[2 * d:3 * d]))
+    alpha = 0 #1 - 1 / np.min(ns[:3]) if np.min(ns) != 0 else 0
+    alpha_list = np.array([alpha] * N_chain, dtype=np.float64)
 
     # Tune alpha for better acceptance rate
     if Q_alpha_test:
@@ -399,7 +427,8 @@ def get_alpha(p_list: list[np.ndarray], psi_list: list[np.ndarray], d: int, A: n
                 # break condition
                 if target_accept >= accept_avg and runs <= run_max:
                     scale = ((1 - alpha_list[ic]) / b)
-                    alpha_list[ic] = truncated_exponential_sample(b, alpha_list[ic], scale)
+                    new_alpha = truncated_exponential_sample(b, alpha_list[ic], scale)
+                    alpha_list[ic] = new_alpha
                     continue
                 elif target_accept >= accept_avg and runs > 10:
                     raise Exception('alpha not found in sufficient itterations')
@@ -465,14 +494,14 @@ def bayes_covariance_estimation(xy: np.ndarray, x: np.ndarray, y: np.ndarray, d:
         for b in range(d):
             if a == 0 and b == 0:
                 continue
-            k = bases_to_int([a, b], [d, d]) - 1
+            k = bases_to_int(np.array([a, b]), np.array([d, d])) - 1
             if b == 0:
-                c[k*d:(k+1)*d] = x[(d-a)*d:(d-a+1)*d]
+                c[k * d : (k + 1) * d] = x[(d - 1 -a)*d:(d-a)*d]
             elif a == 0:
-                c[k*d:(k+1)*d] = y[(b-1)*d:(b)*d]
+                c[k * d : (k + 1) * d] = y[(b-1)*d:(b)*d]
             else:
-                xy_index = bases_to_int([a - 1, b - 1], [d - 1, d - 1])
-                c[k*d:(k+1)*d] = xy[xy_index*d:(xy_index+1)*d]
+                xy_index = bases_to_int(np.array([a - 1, b - 1]), np.array([d - 1, d - 1]))
+                c[k * d : (k + 1) * d] = xy[xy_index * d : (xy_index + 1) * d]
 
     # Starting points of chains
     p, psi = mcmc_starting_point(d, c, A)
@@ -487,7 +516,7 @@ def bayes_covariance_estimation(xy: np.ndarray, x: np.ndarray, y: np.ndarray, d:
 
     # Unified grid after burn-in
     N_new = len(grid[:, 0, 0]) - N_low
-    grid_unified = np.zeros((N_new * N_chain, 3 * d))
+    grid_unified = np.zeros((N_new * N_chain, (d**2 - 1)*d))
     for ic in range(N_chain):
         grid_unified[ic * N_new:(ic + 1) * N_new, :] = grid[N_low:, :, ic]
 

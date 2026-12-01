@@ -15,10 +15,10 @@ from sympleq.applications.measurement.allocation_multi import (sort_hamiltonian,
 from sympleq.applications.measurement.covariance_graph import (graph, quditwise_commutation_graph, commutation_graph,
                                                                weighted_vertex_covering_maximal_cliques)
 from sympleq.applications.measurement.mcmc_multi import bayes_covariance_graph
-from sympleq.applications.measurement.aquire_utils import (calculate_mean_estimate,
-                                                           calculate_statistical_variance_estimate,
-                                                           calculate_systematic_variance_estimate,
-                                                           true_statistical_variance, config_params, aquire_params)
+from sympleq.applications.measurement.aquire_multi_utils import (calculate_mean_estimate,
+                                                                 calculate_statistical_variance_estimate,
+                                                                 calculate_systematic_variance_estimate,
+                                                                 true_statistical_variance, config_params, aquire_params)
 
 
 class AquireConfig:
@@ -898,7 +898,7 @@ class Aquire_Multi:
         if self.config.save_covariance_graph_checkpoints:
             self.covariance_graph_checkpoints.append(self.covariance_graph.copy())
 
-        self.estimated_mean.append(calculate_mean_estimate(self.data, self.H.weights))
+        self.estimated_mean.append(calculate_mean_estimate(self.data, self.H.weights, self.H.lcm))
         self.statistical_variance.append(calculate_statistical_variance_estimate(
             self.covariance_graph, self.scaling_matrix))
         if self.config.enable_debug_checks:
@@ -1129,6 +1129,7 @@ class Aquire_Multi:
         shots_per_round = [update_steps[0]] + [update_steps[i + 1] - update_steps[i]
                                                for i in range(len(update_steps) - 1)]
         for i in range(len(shots_per_round)):
+            print(shots_per_round[i])
             self.allocate_measurements(shots_per_round[i])
             self.simulate_measurement_results()
             if not self.config.auto_update_covariance_graph:
