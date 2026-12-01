@@ -40,9 +40,9 @@ from sympleq.integrations.quantinuum.utils import NATIVE_GATES_SET
 
 
 ROOT = Path("Personal/Data/optuna_opt")
-WARM_START_CSV = Path("Personal/Data/optuna_opt_liner_dep_warmstart/optuna_trials_2.csv")
-RES_ROOT = Path("Personal/Data/optuna_opt_liner_dep_warmstart_2")
-SUMMARY_CSV = RES_ROOT / "optuna_trials_2.csv"
+WARM_START_CSV = Path("Personal/Data/optuna_opt_liner_dep_warmstart_2/optuna_trials_2.csv")
+RES_ROOT = Path("Personal/Data/optuna_opt_liner_dep_warmstart_3")
+SUMMARY_CSV = RES_ROOT / "optuna_trials.csv"
 N_TRIALS = 12000
 WARM_START_TRIALS = 50
 GRID_GATES_BOUNDS = (100, 3000)
