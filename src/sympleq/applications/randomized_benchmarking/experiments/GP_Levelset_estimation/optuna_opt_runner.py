@@ -15,6 +15,8 @@ from scipy.special import ndtri
 
 from sympleq.applications.randomized_benchmarking.config import RMBConfig
 from sympleq.applications.randomized_benchmarking.experiments.common import (
+    ONE_Q_NOISE,
+    TWO_Q_NOISE,
     measurement_rng,
     mixed_sympleq_backend_factory,
 )
@@ -40,8 +42,8 @@ from sympleq.integrations.quantinuum.utils import NATIVE_GATES_SET
 
 
 ROOT = Path("Personal/Data/optuna_opt")
-WARM_START_CSV = Path("Personal/Data/optuna_opt_liner_dep_warmstart_2/optuna_trials_2.csv")
-RES_ROOT = Path("Personal/Data/optuna_opt_liner_dep_warmstart_3")
+WARM_START_CSV = Path("Personal/Data/accumulated/Sympleq/Optuna3d/optuna_3d_trials.csv")
+RES_ROOT = Path("Personal/Data/optuna_opt_liner_dep_warmstart_4")
 SUMMARY_CSV = RES_ROOT / "optuna_trials.csv"
 N_TRIALS = 12000
 WARM_START_TRIALS = 50
@@ -89,7 +91,15 @@ def enqueue_warm_start(study):
     rows.sort(key=lambda row: float(row["loss"]))
     seen = set()
     for row in rows:
-        params = {name: float(row[name]) for name in PARAMETER_SPECS}
+        # Preserve the old run's noise probabilities with the current base scales.
+        params = {
+            "one_q_depol": float(row["one_q_depol"]) * 2.5e-5 / ONE_Q_NOISE,
+            "two_q_depol": float(row["two_q_depol"]) * 7.9e-4 / TWO_Q_NOISE,
+            "one_q_dephase": float(row["one_q_dephase"]) * 2.5e-5 / ONE_Q_NOISE,
+            "two_q_dephase": float(row["two_q_dephase"]) * 7.9e-4 / TWO_Q_NOISE,
+            "one_q_dephase_nq": 0.0,
+            "two_q_dephase_nq": 0.0,
+        }
         if any(
             not low <= params[name] <= high
             for name, (_, low, high) in PARAMETER_SPECS.items()
