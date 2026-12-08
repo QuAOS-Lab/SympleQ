@@ -458,11 +458,12 @@ def update_diagnostic_data(cliques: list[list[int]], diagnostic_results: list[np
     diagnostic_data : np.ndarray
         The diagnostic data matrix to be updated.
     mode : str, default='zero'
-        The mode of updating the diagnostic data matrix. Options are 'zero' and 'random'. In 'zero' mode a shot fails
-        if any qudit reads non-zero; in 'random' mode a shot fails if its outcome differs from its expected output.
+        The mode of updating the diagnostic data matrix. Options are 'zero', 'random' and 'mirror'. In 'zero' mode a
+        shot fails if any qudit reads non-zero; in 'random' and 'mirror' mode a shot fails if its outcome differs from
+        its expected output.
     expected_outputs : list[np.ndarray] | None, default=None
         The ideal outcome of every diagnostic shot, in the same order as diagnostic_results. Required in 'random'
-        mode, ignored in 'zero' mode.
+        and 'mirror' mode, ignored in 'zero' mode.
 
     Returns
     -------
@@ -475,9 +476,9 @@ def update_diagnostic_data(cliques: list[list[int]], diagnostic_results: list[np
                 diagnostic_data[cliques[i], 0] += 1
             else:
                 diagnostic_data[cliques[i], 1] += 1
-    elif mode == 'random':
+    elif mode in ('random', 'mirror'):
         if expected_outputs is None or len(expected_outputs) < len(diagnostic_results):
-            raise ValueError("Random diagnostic mode needs the expected output of every diagnostic shot.")
+            raise ValueError("Random and mirror diagnostic modes need the expected output of every diagnostic shot.")
         for i in range(len(diagnostic_results)):
             if np.any(np.asarray(diagnostic_results[i]) != np.asarray(expected_outputs[i])):
                 diagnostic_data[cliques[i], 0] += 1
@@ -541,6 +542,29 @@ def construct_diagnostic_circuits(circuit_list: list[Circuit]) -> list[Circuit]:
     return diagnostic_circuits
 
 
+def construct_mirror_circuits(circuit_list: list[Circuit]) -> list[Circuit]:
+    """
+    Constructs mirror diagnostic circuits: every measurement circuit C preceded by its inverse, C^-1 followed by C.
+
+    Ideally a mirror circuit is the identity. On a computational basis input |b>, C^-1 prepares C^-1|b>, an eigenstate
+    of every Pauli string of the clique that C diagonalises, and C then measures it, so the second half is exactly the
+    measurement circuit. A mirror diagnostic is therefore sensitive to the errors that change the measured strings,
+    including phase (Z-type) errors, which the H^4 diagnostics of construct_diagnostic_circuits cannot see after S and
+    CX gates. It contains the measurement circuit's gates twice.
+
+    Parameters
+    ----------
+    circuit_list : list[Circuit]
+        The measurement circuits.
+
+    Returns
+    -------
+    list[Circuit]
+        The mirror circuits, in the same order.
+    """
+    return [circ.inverse() + circ for circ in circuit_list]
+
+
 def construct_diagnostic_states(diagnostic_circuits: list[Circuit],
                                 mode: str = 'zero') -> tuple[list[np.ndarray], list[Circuit]]:
     """
@@ -593,7 +617,9 @@ def construct_diagnostic_expected_outputs(diagnostic_circuits: list[Circuit],
 
     A diagnostic circuit is a measurement circuit with every H replaced by H^4 = I, so it maps computational basis
     states to computational basis states (up to a phase). The outcome is computed classically, gate by gate, keeping
-    only the few basis states that appear inside each H^4 group, without building the circuit's full unitary.
+    only the few basis states that appear inside each H^4 group, without building the circuit's full unitary. A mirror
+    circuit C^-1 C also works, but its intermediate state can spread over every basis state; AQUIRE takes the input
+    itself as the ideal output of a mirror circuit.
 
     Parameters
     ----------

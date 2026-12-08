@@ -3,13 +3,15 @@ import json
 from unittest.mock import patch, MagicMock
 import warnings
 import pytest
+from typing import Callable
 
 from sympleq.applications.measurement.aquire import Aquire, AquireConfig, simulate_measurement
 from sympleq.core.paulis import PauliSum, PauliString
 from sympleq.applications.measurement.covariance_graph import commutation_graph, all_maximal_cliques
 from sympleq.applications.measurement.allocation import (construct_circuit_list, construct_diagnostic_circuits,
-                                                         construct_diagnostic_states,
+                                                         construct_diagnostic_states, construct_mirror_circuits,
                                                          construct_diagnostic_expected_outputs, update_diagnostic_data)
+from sympleq.applications.measurement.aquire_utils import calculate_systematic_variance_estimate
 from sympleq import bases_to_int
 from sympleq.core.circuits import Circuit
 from sympleq.core.circuits.gates import GATES
@@ -567,51 +569,6 @@ def _two_qubit_hamiltonian():
                                 phases=[0, 0, 0])
 
 
-def test_outcome_distribution_function_is_used_and_cached():
-    """With outcome_distribution_function set, every simulated outcome is drawn from it, and it is called once per
-    clique and circuit kind."""
-    H = _two_qubit_hamiltonian()
-    psi = np.ones(4) / 2
-    calls = []
-
-    def always_zero(circuit, state, diagnostic=False):
-        calls.append(diagnostic)
-        pdf = np.zeros(4)
-        pdf[0] = 1.0
-        return pdf
-
-    model = Aquire(H=H, psi=psi, outcome_distribution_function=always_zero, enable_diagnostics=True)
-    model.simulate_observable(update_steps=[10, 30])
-    assert all(np.all(r == 0) for r in model.measurement_results)
-    assert np.all(model.diagnostic_data[:, 0] == 0)              # no diagnostic shot failed
-    n_cliques = len({str(c) for c in model.cliques})
-    assert calls.count(False) == n_cliques and calls.count(True) == n_cliques
-
-
-def test_outcome_distribution_function_noisy_diagnostics():
-    """A uniformly random outcome fails the all-zero diagnostic check with probability 1 - 1/D."""
-    H = _two_qubit_hamiltonian()
-    psi = np.ones(4) / 2
-    np.random.seed(3)
-    model = Aquire(H=H, psi=psi, enable_diagnostics=True,
-                   outcome_distribution_function=lambda circuit, state, diagnostic=False: np.ones(4) / 4)
-    model.simulate_observable(update_steps=[100, 400])
-    failed = model.diagnostic_data[:, 0].sum() / model.diagnostic_data.sum()
-    assert abs(failed - 0.75) < 0.1
-
-
-def test_outcome_distribution_function_validation():
-    H = _two_qubit_hamiltonian()
-    psi = np.ones(4) / 2
-    with pytest.raises(ValueError):
-        Aquire(H=H, psi=psi, outcome_distribution_function="not a function")
-    model = Aquire(H=H, psi=psi, outcome_distribution_function=lambda circuit, state, diagnostic=False: np.ones(3))
-    with pytest.raises(ValueError):
-        model.simulate_observable(update_steps=[5])
-
-
-# random-input diagnostics (diagnostic_mode="random", App. D of arXiv:2605.00682)
-
 def _two_qutrit_hamiltonian():
     # Z Z and X X^2 commute but not quditwise, so general commutation needs an entangling circuit
     return PauliSum.from_string(['x1z0 x0z0', 'x0z1 x0z1', 'x1z0 x2z0'], dimensions=[3, 3], weights=[1, 1, 1],
@@ -637,97 +594,228 @@ def _random_mode_diagnostics(H, shots=60, seed=0):
     return circuits, states, preparations
 
 
-@pytest.mark.parametrize("hamiltonian", [_two_qubit_hamiltonian, _two_qutrit_hamiltonian])
-def test_random_diagnostic_states_are_prepared_basis_states(hamiltonian):
-    H = hamiltonian()
-    D = int(np.prod(H.dimensions))
-    _, states, preparations = _random_mode_diagnostics(H)
-    zero = np.zeros(D)
-    zero[0] = 1
-    for state, preparation in zip(states, preparations):
-        assert np.count_nonzero(state) == 1 and np.isclose(np.linalg.norm(state), 1)
-        assert np.allclose(preparation.unitary() @ zero, state)
-    assert len({int(np.flatnonzero(s)[0]) for s in states}) > 1          # the inputs differ from shot to shot
-
-
-@pytest.mark.parametrize("hamiltonian", [_two_qubit_hamiltonian, _two_qutrit_hamiltonian])
-def test_random_diagnostic_expected_outputs_match_simulation(hamiltonian):
-    H = hamiltonian()
-    circuits, states, _ = _random_mode_diagnostics(H)
-    assert any(gate.name == "CX" for c in circuits for gate in c.gates)   # entangling circuits are covered
-    expected = construct_diagnostic_expected_outputs(circuits, states)
-    for circuit, state, output in zip(circuits, states, expected):
-        ideal = circuit.unitary() @ state
-        assert np.isclose(abs(ideal[bases_to_int(output, H.dimensions)]), 1)
-
-
-def test_random_diagnostic_expected_outputs_reject_non_computational_circuits():
-    circuit = Circuit.empty(dimensions=[3, 3])
-    circuit.add_gate(GATES.H, 0)
-    state = np.zeros(9)
-    state[0] = 1
-    with pytest.raises(ValueError):
-        construct_diagnostic_expected_outputs([circuit], [state])
-
-
-def test_update_diagnostic_data_random_mode_compares_with_expected_outputs():
-    cliques = [[0], [0, 1], [1]]
-    results = [np.array([1, 2]), np.array([1, 2]), np.array([0, 0])]
-    expected = [np.array([1, 2]), np.array([1, 0]), np.array([0, 0])]
-    data = update_diagnostic_data(cliques, results, np.zeros((2, 2)), mode="random", expected_outputs=expected)
-    assert np.array_equal(data, [[1, 1], [1, 1]])                      # only the second shot failed
-    data = update_diagnostic_data(cliques, results, np.zeros((2, 2)), mode="zero")
-    assert np.array_equal(data, [[2, 0], [1, 1]])                      # zero mode: any non-zero value fails
-    with pytest.raises(ValueError):
-        update_diagnostic_data(cliques, results, np.zeros((2, 2)), mode="random")
-
-
 def _exact_outcome_distribution(circuit, state, diagnostic=False):
     return np.abs(circuit.unitary() @ state) ** 2
 
 
-@pytest.mark.parametrize("hamiltonian", [_two_qubit_hamiltonian, _two_qutrit_hamiltonian])
-@pytest.mark.parametrize("outcome_distribution_function", [None, _exact_outcome_distribution])
-def test_random_diagnostics_noiseless_never_fail(hamiltonian, outcome_distribution_function):
-    """Without noise no diagnostic shot fails, in later rounds too, so every shot is checked against its own input."""
-    H = hamiltonian()
-    np.random.seed(1)
-    model = Aquire(H=H, psi=_uniform_state(H), enable_diagnostics=True, diagnostic_mode="random",
-                   noise_probability_function=_no_noise, outcome_distribution_function=outcome_distribution_function)
-    model.simulate_observable(update_steps=[20, 100, 300])
-    assert model.diagnostic_data[:, 1].sum() > 0
-    assert np.all(model.diagnostic_data[:, 0] == 0)
-    assert len(model.diagnostic_expected_outputs) == len(model.diagnostic_results)
+def _dephase_after_entangling_gates(circuit, state, diagnostic=False):
+    """Exact outcome probabilities when the qudits of every entangling gate are fully dephased after the gate."""
+    dims = [int(d) for d in circuit.dimensions]
+    digits = np.unravel_index(np.arange(int(np.prod(dims))), dims)
+    rho = np.outer(state, np.conj(state)).astype(complex)
+    for gate, qudits in zip(circuit.gates, circuit.qudit_indices):
+        single = Circuit.empty(dimensions=dims)
+        single.add_gate(gate, *qudits)
+        U = single.unitary().toarray()
+        rho = U @ rho @ U.conj().T
+        if gate.n_qudits >= 2:
+            for q in qudits:
+                rho = rho * (digits[q][:, None] == digits[q][None, :])
+    return np.real(np.diag(rho))
 
 
-def test_random_diagnostics_manual_input():
-    """Diagnostic results put in by hand (as from hardware) are checked against the expected outputs."""
-    np.random.seed(2)
-    H = PauliSum.from_random(6, [3, 3, 3], seed=2).make_hermitian()
-    model = Aquire(H=H, commutation_mode="general", calculate_true_values=False, enable_diagnostics=True,
-                   auto_update_settings=False, diagnostic_mode="random")
-    for _ in range(2):
-        circuits = model.allocate_measurements(shots=50)
-        diagnostic_circuits, _ = model.construct_diagnostic_circuits()
-        n = len(model.diagnostic_results)
-        psi = _uniform_state(H)
-        model.input_measurement_data([simulate_measurement(H, psi, circuit=c) for c in circuits])
-        model.input_diagnostic_data([simulate_measurement(H, model.diagnostic_states[n + i], circuit=c)
-                                     for i, c in enumerate(diagnostic_circuits)])
-    data = model.diagnostic_data_at_shot(100)
-    assert data[:, 1].sum() > 0 and np.all(data[:, 0] == 0)
-    wrong = [(r + 1) % np.asarray(H.dimensions) for r in model.diagnostic_results]   # every qudit read wrongly
-    model.diagnostic_results = wrong
-    assert np.all(model.diagnostic_data_at_shot(100)[:, 1] == 0)
+class TestOutcomeDistributionFunction:
+    """Outcomes drawn from a user-supplied outcome_distribution_function."""
+
+    def test_outcome_distribution_function_is_used_and_cached(self):
+        """With outcome_distribution_function set, every simulated outcome is drawn from it, and it is called once per
+        clique and circuit kind."""
+        H = _two_qubit_hamiltonian()
+        psi = np.ones(4) / 2
+        calls = []
+
+        def always_zero(circuit, state, diagnostic=False):
+            calls.append(diagnostic)
+            pdf = np.zeros(4)
+            pdf[0] = 1.0
+            return pdf
+
+        model = Aquire(H=H, psi=psi, outcome_distribution_function=always_zero, enable_diagnostics=True)
+        model.simulate_observable(update_steps=[10, 30])
+        assert all(np.all(r == 0) for r in model.measurement_results)
+        assert np.all(model.diagnostic_data[:, 0] == 0)              # no diagnostic shot failed
+        n_cliques = len({str(c) for c in model.cliques})
+        assert calls.count(False) == n_cliques and calls.count(True) == n_cliques
+
+    def test_outcome_distribution_function_noisy_diagnostics(self):
+        """A uniformly random outcome fails the all-zero diagnostic check with probability 1 - 1/D."""
+        H = _two_qubit_hamiltonian()
+        psi = np.ones(4) / 2
+        np.random.seed(3)
+        model = Aquire(H=H, psi=psi, enable_diagnostics=True,
+                       outcome_distribution_function=lambda circuit, state, diagnostic=False: np.ones(4) / 4)
+        model.simulate_observable(update_steps=[100, 400])
+        failed = model.diagnostic_data[:, 0].sum() / model.diagnostic_data.sum()
+        assert abs(failed - 0.75) < 0.1
+
+    def test_outcome_distribution_function_validation(self):
+        H = _two_qubit_hamiltonian()
+        psi = np.ones(4) / 2
+        with pytest.raises(ValueError):
+            Aquire(H=H, psi=psi, outcome_distribution_function="not a function")
+        model = Aquire(H=H, psi=psi, outcome_distribution_function=lambda circuit, state, diagnostic=False: np.ones(3))
+        with pytest.raises(ValueError):
+            model.simulate_observable(update_steps=[5])
 
 
-@pytest.mark.parametrize("diagnostic_mode", ["zero", "random"])
-def test_diagnostics_uniform_outcomes_fail_at_rate_one_minus_one_over_D(diagnostic_mode):
-    """A uniformly random outcome fails the diagnostic check with probability 1 - 1/D, whatever the input."""
-    H = _two_qutrit_hamiltonian()
-    np.random.seed(3)
-    model = Aquire(H=H, psi=_uniform_state(H), enable_diagnostics=True, diagnostic_mode=diagnostic_mode,
-                   outcome_distribution_function=lambda circuit, state, diagnostic=False: np.ones(9) / 9)
-    model.simulate_observable(update_steps=[100, 1100])
-    failed = model.diagnostic_data[:, 0].sum() / model.diagnostic_data.sum()
-    assert abs(failed - 8 / 9) < 0.06              # about 3 standard errors for the 1000 shots counted
+class TestRandomDiagnostics:
+    """Diagnostics from random computational inputs (diagnostic_mode="random", App. D of arXiv:2605.00682), and the
+    pass/fail checks shared by all diagnostic modes."""
+
+    @pytest.mark.parametrize("hamiltonian", [_two_qubit_hamiltonian, _two_qutrit_hamiltonian])
+    def test_random_diagnostic_states_are_prepared_basis_states(self, hamiltonian: Callable[[], PauliSum]):
+        H = hamiltonian()
+        D = int(np.prod(H.dimensions))
+        _, states, preparations = _random_mode_diagnostics(H)
+        zero = np.zeros(D)
+        zero[0] = 1
+        for state, preparation in zip(states, preparations):
+            assert np.count_nonzero(state) == 1 and np.isclose(np.linalg.norm(state), 1)
+            assert np.allclose(preparation.unitary() @ zero, state)
+        assert len({int(np.flatnonzero(s)[0]) for s in states}) > 1          # the inputs differ from shot to shot
+
+    @pytest.mark.parametrize("hamiltonian", [_two_qubit_hamiltonian, _two_qutrit_hamiltonian])
+    def test_random_diagnostic_expected_outputs_match_simulation(self, hamiltonian: Callable[[], PauliSum]):
+        H = hamiltonian()
+        circuits, states, _ = _random_mode_diagnostics(H)
+        assert any(gate.name == "CX" for c in circuits for gate in c.gates)   # entangling circuits are covered
+        expected = construct_diagnostic_expected_outputs(circuits, states)
+        for circuit, state, output in zip(circuits, states, expected):
+            ideal = circuit.unitary() @ state
+            assert np.isclose(abs(ideal[bases_to_int(output, H.dimensions)]), 1)
+
+    def test_random_diagnostic_expected_outputs_reject_non_computational_circuits(self):
+        circuit = Circuit.empty(dimensions=[3, 3])
+        circuit.add_gate(GATES.H, 0)
+        state = np.zeros(9)
+        state[0] = 1
+        with pytest.raises(ValueError):
+            construct_diagnostic_expected_outputs([circuit], [state])
+
+    def test_update_diagnostic_data_random_mode_compares_with_expected_outputs(self):
+        cliques = [[0], [0, 1], [1]]
+        results = [np.array([1, 2]), np.array([1, 2]), np.array([0, 0])]
+        expected = [np.array([1, 2]), np.array([1, 0]), np.array([0, 0])]
+        data = update_diagnostic_data(cliques, results, np.zeros((2, 2)), mode="random", expected_outputs=expected)
+        assert np.array_equal(data, [[1, 1], [1, 1]])                      # only the second shot failed
+        data = update_diagnostic_data(cliques, results, np.zeros((2, 2)), mode="zero")
+        assert np.array_equal(data, [[2, 0], [1, 1]])                      # zero mode: any non-zero value fails
+        with pytest.raises(ValueError):
+            update_diagnostic_data(cliques, results, np.zeros((2, 2)), mode="random")
+
+    @pytest.mark.parametrize("hamiltonian", [_two_qubit_hamiltonian, _two_qutrit_hamiltonian])
+    @pytest.mark.parametrize("outcome_distribution_function", [None, _exact_outcome_distribution])
+    @pytest.mark.parametrize("diagnostic_mode", ["random", "mirror"])
+    def test_random_diagnostics_noiseless_never_fail(self, hamiltonian: Callable[[], PauliSum],
+                                                     outcome_distribution_function: Callable | None,
+                                                     diagnostic_mode: str):
+        """Without noise no diagnostic shot fails, in later rounds too, so every shot is checked against its own
+        input."""
+        H = hamiltonian()
+        np.random.seed(1)
+        model = Aquire(H=H, psi=_uniform_state(H), enable_diagnostics=True, diagnostic_mode=diagnostic_mode,
+                       noise_probability_function=_no_noise,
+                       outcome_distribution_function=outcome_distribution_function)
+        model.simulate_observable(update_steps=[20, 100, 300])
+        assert model.diagnostic_data[:, 1].sum() > 0
+        assert np.all(model.diagnostic_data[:, 0] == 0)
+        assert len(model.diagnostic_expected_outputs) == len(model.diagnostic_results)
+
+    def test_random_diagnostics_manual_input(self):
+        """Diagnostic results put in by hand (as from hardware) are checked against the expected outputs."""
+        np.random.seed(2)
+        H = PauliSum.from_random(6, [3, 3, 3], seed=2).make_hermitian()
+        model = Aquire(H=H, commutation_mode="general", calculate_true_values=False, enable_diagnostics=True,
+                       auto_update_settings=False, diagnostic_mode="random")
+        for _ in range(2):
+            circuits = model.allocate_measurements(shots=50)
+            diagnostic_circuits, _ = model.construct_diagnostic_circuits()
+            n = len(model.diagnostic_results)
+            psi = _uniform_state(H)
+            model.input_measurement_data([simulate_measurement(H, psi, circuit=c) for c in circuits])
+            model.input_diagnostic_data([simulate_measurement(H, model.diagnostic_states[n + i], circuit=c)
+                                         for i, c in enumerate(diagnostic_circuits)])
+        data = model.diagnostic_data_at_shot(100)
+        assert data[:, 1].sum() > 0 and np.all(data[:, 0] == 0)
+        wrong = [(r + 1) % np.asarray(H.dimensions) for r in model.diagnostic_results]   # every qudit read wrongly
+        model.diagnostic_results = wrong
+        assert np.all(model.diagnostic_data_at_shot(100)[:, 1] == 0)
+
+    @pytest.mark.parametrize("diagnostic_mode", ["zero", "random", "mirror"])
+    def test_diagnostics_uniform_outcomes_fail_at_rate_one_minus_one_over_D(self, diagnostic_mode: str):
+        """A uniformly random outcome fails the diagnostic check with probability 1 - 1/D, whatever the input."""
+        H = _two_qutrit_hamiltonian()
+        np.random.seed(3)
+        model = Aquire(H=H, psi=_uniform_state(H), enable_diagnostics=True, diagnostic_mode=diagnostic_mode,
+                       outcome_distribution_function=lambda circuit, state, diagnostic=False: np.ones(9) / 9)
+        model.simulate_observable(update_steps=[100, 1100])
+        failed = model.diagnostic_data[:, 0].sum() / model.diagnostic_data.sum()
+        assert abs(failed - 8 / 9) < 0.06              # about 3 standard errors for the 1000 shots counted
+
+
+class TestMirrorDiagnostics:
+    """Mirror diagnostic circuits C^-1 C (diagnostic_mode="mirror")."""
+
+    @pytest.mark.parametrize("hamiltonian", [_two_qubit_hamiltonian, _two_qutrit_hamiltonian])
+    def test_mirror_circuits_return_their_input(self, hamiltonian: Callable[[], PauliSum]):
+        """A mirror circuit C^-1 C contains the measurement circuit twice and ideally returns its basis-state input."""
+        H = hamiltonian()
+        np.random.seed(0)
+        model = Aquire(H=H, psi=_uniform_state(H), commutation_mode="general", enable_diagnostics=True,
+                       diagnostic_mode="mirror")
+        circuits = model.allocate_measurements(shots=60)
+        assert any(gate.name == "CX" for c in circuits for gate in c.gates)   # entangling circuits are covered
+        mirrors = construct_mirror_circuits(circuits)
+        states, _ = construct_diagnostic_states(mirrors, mode="random")
+        expected = construct_diagnostic_expected_outputs(mirrors, states)
+        for circuit, mirror, state, output in zip(circuits, mirrors, states, expected):
+            assert len(mirror.gates) == 2 * len(circuit.gates)
+            values = np.unravel_index(int(np.flatnonzero(state)[0]), [int(d) for d in H.dimensions])
+            assert np.array_equal(output, values)
+
+    @pytest.mark.parametrize("hamiltonian", [_two_qubit_hamiltonian, _two_qutrit_hamiltonian])
+    def test_aquire_takes_the_input_as_mirror_output(self, hamiltonian: Callable[[], PauliSum]):
+        """AQUIRE takes each mirror shot's input as its expected output, which agrees with propagating the input
+        through the mirror circuit."""
+        H = hamiltonian()
+        np.random.seed(5)
+        model = Aquire(H=H, commutation_mode="general", calculate_true_values=False, enable_diagnostics=True,
+                       auto_update_settings=False, diagnostic_mode="mirror")
+        model.allocate_measurements(shots=40)
+        circuits, _ = model.construct_diagnostic_circuits()
+        propagated = construct_diagnostic_expected_outputs(circuits, model.diagnostic_states)
+        assert len(model.diagnostic_expected_outputs) == len(circuits)
+        for state, output, ideal in zip(model.diagnostic_states, model.diagnostic_expected_outputs, propagated):
+            assert np.array_equal(output, ideal)
+            assert state[bases_to_int(output, H.dimensions)] == 1
+
+    def test_mirror_diagnostics_see_phase_errors_that_h4_diagnostics_miss(self):
+        """Dephasing after a CX does nothing to the basis states that run through an H^4 diagnostic circuit, but changes
+        the outcome of the mirror circuit, whose second half measures an eigenstate of the clique's strings."""
+        circuit = Circuit.empty(dimensions=[3, 3])
+        circuit.add_gate(GATES.H, 0)
+        circuit.add_gate(GATES.CX, 0, 1)
+        circuit.add_gate(GATES.H, 1)
+        failure = {}
+        for name, diagnostic in (("H4", construct_diagnostic_circuits([circuit])[0]),
+                                 ("mirror", construct_mirror_circuits([circuit])[0])):
+            failure[name] = []
+            for b in range(9):
+                state = np.zeros(9)
+                state[b] = 1
+                expected = construct_diagnostic_expected_outputs([diagnostic], [state])[0]
+                pdf = _dephase_after_entangling_gates(diagnostic, state)
+                failure[name].append(1 - pdf[bases_to_int(expected, [3, 3])])
+        assert max(failure["H4"]) < 1e-12
+        assert min(failure["mirror"]) > 0.1
+
+    def test_systematic_variance_mirror_conversion(self):
+        """Mirror circuits contain the measurement circuit twice, so its error rate is 1 - sqrt(1 - xi_mirror)."""
+        data = np.zeros((1, 1, 3))
+        data[0, 0] = [30, 10, 0]
+        diagnostic_data = np.array([[38.0, 60.0]])
+        xi = (38 + 1) / (98 + 2)
+        once = calculate_systematic_variance_estimate(data, np.array([1.0]), diagnostic_data)
+        twice = calculate_systematic_variance_estimate(data, np.array([1.0]), diagnostic_data, circuit_repetitions=2)
+        assert once > 0
+        assert np.isclose(twice / once, ((1 - np.sqrt(1 - xi)) / xi) ** 2)

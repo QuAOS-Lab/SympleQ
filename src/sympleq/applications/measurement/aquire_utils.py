@@ -62,7 +62,8 @@ def calculate_statistical_variance_estimate(covariance_graph: graph, scaling_mat
     return stat_variance_estimate
 
 
-def calculate_systematic_variance_estimate(data: np.ndarray, weights: np.ndarray, diagnostic_data: np.ndarray) -> float:
+def calculate_systematic_variance_estimate(data: np.ndarray, weights: np.ndarray, diagnostic_data: np.ndarray,
+                                           circuit_repetitions: int = 1) -> float:
     """
     Calculate the systematic variance (hardware error) estimate of the Hamiltonian/observable from the data generated
     by aquire and the diagnostic data.
@@ -76,6 +77,10 @@ def calculate_systematic_variance_estimate(data: np.ndarray, weights: np.ndarray
     diagnostic_data : np.ndarray
         A 2D array of shape (p, 2) where p is the number of Pauli strings and each element is the number of '0' and '1'
         outcomes in the diagnostic data.
+    circuit_repetitions : int, default=1
+        How many times a diagnostic circuit contains the measurement circuit's gates: 2 for mirror circuits (C^-1 C).
+        The error rate of the measurement circuit is then estimated as 1 - (1 - xi_diagnostic)^(1/circuit_repetitions),
+        which assumes that every repetition fails independently with the same probability.
 
     Returns
     -------
@@ -89,6 +94,9 @@ def calculate_systematic_variance_estimate(data: np.ndarray, weights: np.ndarray
     for i in range(p):
         w[i, 0] = (diagnostic_data[i, 0] + 1) / (np.sum(diagnostic_data[i, :]) + 2)
         w[i, 1] = (diagnostic_data[i, 1] + 1) / (np.sum(diagnostic_data[i, :]) + 2)
+    if circuit_repetitions != 1:
+        w[:, 0] = 1 - (1 - w[:, 0]) ** (1 / circuit_repetitions)
+        w[:, 1] = 1 - w[:, 0]
 
     # estimate theta_i
     theta_est = np.zeros((p, d))
@@ -174,8 +182,11 @@ def config_params() -> dict:
                             "(App. D of arXiv:2605.00682): every diagnostic shot starts from a uniformly random "
                             "computational basis state and fails if its outcome differs from the ideal output of the "
                             "diagnostic circuit. 'zero' is the simpler variant: every diagnostic shot starts from "
-                            "|0...0> and fails if any qudit reads non-zero. 'informed' is not implemented yet."),
-            "accepted": "zero | random"
+                            "|0...0> and fails if any qudit reads non-zero. 'mirror' replaces the H^4 diagnostic "
+                            "circuits by mirror circuits C^-1 C, which also see phase errors, from random "
+                            "computational basis states; their error rate is converted to that of the measurement "
+                            "circuit C, which they contain twice. 'informed' is not implemented yet."),
+            "accepted": "zero | random | mirror"
         },
         "calculate_true_values": {
             "type": "bool",

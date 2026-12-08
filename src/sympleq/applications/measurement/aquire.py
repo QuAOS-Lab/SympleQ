@@ -9,7 +9,7 @@ from sympleq.core.circuits import Circuit
 from sympleq.applications.measurement.allocation import (sort_hamiltonian, choose_measurement,
                                                          construct_circuit_list, update_data,
                                                          construct_diagnostic_circuits, standard_error_function,
-                                                         construct_diagnostic_states,
+                                                         construct_diagnostic_states, construct_mirror_circuits,
                                                          construct_diagnostic_expected_outputs,
                                                          update_diagnostic_data, standard_noise_probability_function,
                                                          mcmc_number_initial_samples, mcmc_number_max_samples)
@@ -31,7 +31,8 @@ class AquireConfig:
                  commutation_mode: str = "general",  # "general" or "quditwise"/"bitwise"/"local"
                  allocation_mode: str = "set",  # random
                  # "random": random computational inputs, the paper's method (App. D of arXiv:2605.00682);
-                 # "zero": every diagnostic starts from |0...0>; TODO: "informed" for readout error-mitigation
+                 # "zero": every diagnostic starts from |0...0>; "mirror": mirror circuits C^-1 C from random
+                 # computational inputs, which also see phase errors; TODO: "informed" for readout mitigation
                  diagnostic_mode: str = "zero",
                  calculate_true_values: bool = True,
                  enable_diagnostics: bool = False,
@@ -139,8 +140,8 @@ class AquireConfig:
             raise ValueError("Allocation mode must be either 'set' or 'random'.")
 
         # check diagnostic mode
-        if self.diagnostic_mode not in ["zero", "random", "informed"]:
-            raise ValueError("Diagnostic mode must be either 'zero', 'random' or 'informed'.")
+        if self.diagnostic_mode not in ["zero", "random", "mirror", "informed"]:
+            raise ValueError("Diagnostic mode must be either 'zero', 'random', 'mirror' or 'informed'.")
         elif self.diagnostic_mode == "informed":
             raise NotImplementedError("Diagnostic mode 'informed' is not implemented yet.")
 
@@ -767,6 +768,11 @@ class Aquire:
             graphs.append(graph(A))
         return graphs
 
+    def diagnostic_circuit_repetitions(self) -> int:
+        """How many times a diagnostic circuit contains the measurement circuit's gates: 2 for mirror circuits
+        (C^-1 C), 1 for the H^4 diagnostic circuits."""
+        return 2 if self.config.diagnostic_mode == "mirror" else 1
+
     def total_error(self) -> float:
         statistical_variance = self.statistical_variance[-1] if len(self.statistical_variance) > 0 else 0
         systematic_variance = self.systematic_variance[-1] if len(self.systematic_variance) > 0 else 0
@@ -783,8 +789,9 @@ class Aquire:
         for i in range(len(shot)):
             statistical_variance = calculate_statistical_variance_estimate(covariance_graph_list[i],
                                                                            scaling_matrix_list[i])
-            systematic_variance = calculate_systematic_variance_estimate(data_list[i], self.H.weights,
-                                                                         diagnostic_data_list[i])
+            systematic_variance = calculate_systematic_variance_estimate(
+                data_list[i], self.H.weights, diagnostic_data_list[i],
+                circuit_repetitions=self.diagnostic_circuit_repetitions())
             error.append(np.sqrt(statistical_variance + systematic_variance))
         if len(shot) == 1:
             return error[0]
@@ -846,11 +853,15 @@ class Aquire:
         -------
         self.diagnostic_circuits : list
             Extended with the newly constructed diagnostic circuits.
+        self.diagnostic_circuits : list
+            In 'zero' and 'random' mode the measurement circuits with every H replaced by H^4; in 'mirror' mode the
+            mirror circuits C^-1 C.
         self.diagnostic_states : list
             Extended with the newly constructed diagnostic states: |0...0> in 'zero' mode, uniformly random
-            computational basis states in 'random' mode (the paper's method, App. D).
+            computational basis states in 'random' (the paper's method, App. D) and 'mirror' mode.
         self.diagnostic_expected_outputs : list
-            Extended with the ideal outcome of every new diagnostic circuit on its state (all zeros in 'zero' mode).
+            Extended with the ideal outcome of every new diagnostic circuit on its state (all zeros in 'zero' mode,
+            the input itself in 'mirror' mode).
         self.diagnostic_state_preparation_circuits : list
             Extended with the newly constructed diagnostic state preparation-circuits.
         """
@@ -858,14 +869,22 @@ class Aquire:
         if self.config.diagnostic_mode is None:
             self.config.diagnostic_mode = "zero"
         n = len(self.diagnostic_circuits)
-        diagnostic_circuit_list = construct_diagnostic_circuits(self.circuits[n:])
+        if self.config.diagnostic_mode == "mirror":
+            diagnostic_circuit_list = construct_mirror_circuits(self.circuits[n:])
+        else:
+            diagnostic_circuit_list = construct_diagnostic_circuits(self.circuits[n:])
         self.diagnostic_circuits += diagnostic_circuit_list
+        state_mode = "zero" if self.config.diagnostic_mode == "zero" else "random"
         diagnostic_state_list, dsp_circuits_list = construct_diagnostic_states(diagnostic_circuit_list,
-                                                                               mode=self.config.diagnostic_mode)
+                                                                               mode=state_mode)
         self.diagnostic_states += diagnostic_state_list
         if self.config.diagnostic_mode == "random":
             self.diagnostic_expected_outputs += construct_diagnostic_expected_outputs(diagnostic_circuit_list,
                                                                                       diagnostic_state_list)
+        elif self.config.diagnostic_mode == "mirror":
+            # a mirror circuit C^-1 C is the identity, so its ideal output is its input
+            self.diagnostic_expected_outputs += [int_to_bases(int(np.flatnonzero(state)[0]), self.H.dimensions)
+                                                 for state in diagnostic_state_list]
         else:
             self.diagnostic_expected_outputs += [np.zeros(len(self.H.dimensions), dtype=int)
                                                  for _ in diagnostic_circuit_list]
@@ -1015,8 +1034,9 @@ class Aquire:
                                                           expected_outputs=new_expected_outputs)
             if self.config.enable_debug_checks:
                 self.check_diagnostic_data()
-            self.systematic_variance.append(calculate_systematic_variance_estimate(self.data, self.H.weights,
-                                                                                   self.diagnostic_data))
+            self.systematic_variance.append(calculate_systematic_variance_estimate(
+                self.data, self.H.weights, self.diagnostic_data,
+                circuit_repetitions=self.diagnostic_circuit_repetitions()))
 
     def outcome_distribution(self, circuit: Circuit, state: np.ndarray, key: tuple,
                              diagnostic: bool = False) -> np.ndarray:
@@ -1158,8 +1178,9 @@ class Aquire:
             if self.config.enable_debug_checks:
                 self.check_diagnostic_data()
 
-            self.systematic_variance.append(calculate_systematic_variance_estimate(self.data, self.H.weights,
-                                                                                   self.diagnostic_data))
+            self.systematic_variance.append(calculate_systematic_variance_estimate(
+                self.data, self.H.weights, self.diagnostic_data,
+                circuit_repetitions=self.diagnostic_circuit_repetitions()))
 
     def simulate_observable(self, update_steps: list[int]):
         """
