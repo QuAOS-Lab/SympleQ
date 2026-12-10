@@ -1,13 +1,13 @@
 """Exact density-matrix simulation of qudit circuits with gate-level noise models.
 
-A noise model (NoiseModel subclass) has up to two hooks:
+A noise model (GateNoiseModel subclass) has up to two hooks:
 
     after_gate(sim, rho, qudits, kind) noise after every gate, on that gate's qudits;
                                        kind is "local" (one qudit) or "entangling" (two or more)
     measure(sim, pdf, circuit)         noise on the outcome probabilities (AQUIRE's uniform model)
 
-GateNoiseSimulator(dims, [models]) returns the exact outcome probabilities of a circuit. It
-is called as AQUIRE's outcome_distribution_function: sim(circuit, state, diagnostic=False).
+GateNoiseSimulator(dims, [models]) returns the exact outcome probabilities of a circuit on a
+state: sim(circuit, state).
 
 Model strengths are set relative to the paper's fitted error probabilities (P_LOCAL per
 single-qudit gate, P_ENTANGLING per entangling gate): at strength s every gate has the
@@ -23,7 +23,7 @@ P_LOCAL = 0.0041        # the paper's fitted error probability per single-qudit 
 P_ENTANGLING = 0.079    # ... per entangling gate
 
 
-class NoiseModel:
+class GateNoiseModel:
     """No noise. Subclasses override the hooks they need."""
     name = "noiseless"
 
@@ -35,6 +35,16 @@ class NoiseModel:
 
     def describe(self):
         return self.name
+
+
+class ProbabilityModel(GateNoiseModel):
+    """A model with an error probability p[kind] per gate, by default strength x the paper's fitted rates."""
+
+    def __init__(self, strength=1.0, d=3):
+        self.p = {"local": strength * P_LOCAL, "entangling": strength * P_ENTANGLING}
+
+    def describe(self):
+        return f"{self.name}: p_local={self.p['local']:.5f}, p_entangling={self.p['entangling']:.4f}"
 
 
 def _dense(m):
@@ -49,19 +59,15 @@ class GateNoiseSimulator:
         self.models = list(models)
         self._gates = {}
 
-    def __call__(self, circuit, state, diagnostic=False):
-        """AQUIRE's outcome_distribution_function. Measurement and diagnostic circuits are simulated alike,
-        from the given state, so diagnostic is not used."""
-        return self.outcome_distribution(circuit, state)
-
-    def outcome_distribution(self, circuit, state):
+    def __call__(self, circuit, state):
+        """The exact outcome probabilities of circuit on state, with the models' noise."""
         psi = np.asarray(state, dtype=complex).ravel()
         rho = np.outer(psi, psi.conj())
         for gate, qudits in zip(circuit.gates, circuit.qudit_indices):
             qudits = [int(q) for q in qudits]
             key = (gate.name, tuple(qudits))
             if key not in self._gates:
-                self._gates[key] = _dense(embed_unitary(gate.local_unitary(self.dims[qudits[0]]), qudits, self.dims))
+                self._gates[key] = self.embed(gate.local_unitary(self.dims[qudits[0]]), qudits)
             U = self._gates[key]
             rho = U @ rho @ U.conj().T
             kind = "entangling" if gate.n_qudits >= 2 else "local"
@@ -73,6 +79,10 @@ class GateNoiseSimulator:
         return pdf / pdf.sum()
 
     # building blocks for the models
+    def embed(self, U, qudits):
+        """U, acting on the given qudits, as a dense matrix on all of them."""
+        return _dense(embed_unitary(U, list(qudits), self.dims))
+
     def replace(self, rho, subset):
         """Tr_S(rho) (x) 1_S / d_S: the qudits in subset replaced by the maximally mixed state."""
         n, dims = self.n, self.dims
@@ -101,7 +111,7 @@ class GateNoiseSimulator:
     def local_unitary(self, qudits, u_of_d):
         U = np.eye(self.D, dtype=complex)
         for q in qudits:
-            U = _dense(embed_unitary(u_of_d(self.dims[q]), [q], self.dims)) @ U
+            U = self.embed(u_of_d(self.dims[q]), [q]) @ U
         return U
 
 
@@ -138,12 +148,17 @@ def coherent_unitary(d, axis, theta):
     return expm(-1j * theta * rotation_generator(d, axis))
 
 
-def process_infidelity(model, d, kind):
-    """1 - <Phi|(E x id)(Phi)|Phi> of a model's per-gate channel, computed numerically (a check)."""
+def choi_state(model, d, kind):
+    """|Phi>, the maximally entangled state of a gate's qudits (one for kind "local", two for "entangling") and a
+    reference copy, and (N x id)(|Phi><Phi|) for the model's channel N after a gate of this kind."""
     n = 1 if kind == "local" else 2
-    sim = GateNoiseSimulator([d] * (2 * n))
     D = d ** n
-    phi = np.zeros(D * D)
+    phi = np.zeros(D * D, dtype=complex)
     phi[[k * D + k for k in range(D)]] = 1 / np.sqrt(D)
-    rho = model.after_gate(sim, np.outer(phi, phi).astype(complex), list(range(n)), kind)
-    return 1 - float(np.real(phi @ rho @ phi))
+    return phi, model.after_gate(GateNoiseSimulator([d] * (2 * n)), np.outer(phi, phi.conj()), list(range(n)), kind)
+
+
+def process_infidelity(model, d, kind):
+    """1 - <Phi|(N x id)(|Phi><Phi|)|Phi> of a model's per-gate channel N, computed numerically (a check)."""
+    phi, choi = choi_state(model, d, kind)
+    return 1 - float(np.real(phi.conj() @ choi @ phi))

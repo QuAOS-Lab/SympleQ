@@ -1111,6 +1111,50 @@ class Circuit:
         inv_qudits = list(reversed(self._qudit_indices))
         return Circuit(self.dimensions, inv_gates, inv_qudits)
 
+    def pauli_twirl_instance(self, rng: RNGGenerator | int | None = None) -> tuple[Circuit, np.ndarray]:
+        """
+        A random instance of the Pauli-twirled circuit (randomised compiling).
+
+        Every gate is surrounded by a random Pauli operator X^a Z^b on each of its qudits before it and the correction
+        after it, added to the instance as single-qudit gates. Without noise the instance gives the same outcomes as
+        the circuit, once the outcomes are mapped by outcome_map. See sympleq.core.circuits.twirling.
+
+        Parameters
+        ----------
+        rng : numpy.random.Generator | int | None
+            The random generator, or a seed for one.
+
+        Returns
+        -------
+        tuple[Circuit, np.ndarray]
+            The instance, and outcome_map, of shape (n_qudits, max dimension): an outcome x of the instance is the
+            outcome x' of the circuit with x'[q] = outcome_map[q, x[q]].
+        """
+        from .twirling import pauli_twirl_instance
+        return pauli_twirl_instance(self, rng)
+
+    def clifford_twirl_instance(self, rng: RNGGenerator | int | None = None) -> tuple[Circuit, np.ndarray]:
+        """
+        A random instance of the Clifford-twirled circuit.
+
+        Every gate is surrounded by a Clifford on its qudits, uniformly random over the Clifford group, before it and
+        the correction after it. Neighbouring frames are multiplied together and compiled into CX gates and
+        single-qudit Cliffords with the fewest CX gates. Implemented for qudits of one dimension, and for dimensions 2
+        and 3 if the circuit has two-qudit gates. See sympleq.core.circuits.twirling.
+
+        Parameters
+        ----------
+        rng : numpy.random.Generator | int | None
+            The random generator, or a seed for one.
+
+        Returns
+        -------
+        tuple[Circuit, np.ndarray]
+            The instance, and outcome_map, as in pauli_twirl_instance.
+        """
+        from .twirling import clifford_twirl_instance
+        return clifford_twirl_instance(self, rng)
+
     def full_symplectic(self) -> TableauType:
         """Returns the full symplectic matrix of the composite gate."""
         return self.composite_gate().symplectic

@@ -52,8 +52,7 @@ class AquireConfig:
                  noise_probability_function_kwargs: dict = {},
                  error_function: Callable = standard_error_function,
                  error_function_args: tuple = (),
-                 error_function_kwargs: dict = {},
-                 outcome_distribution_function: Callable | None = None):
+                 error_function_kwargs: dict = {}):
         self.Hamiltonian = Hamiltonian
         self.psi = np.array(psi) if psi is not None else None
 
@@ -89,8 +88,6 @@ class AquireConfig:
         self.error_function = error_function
         self.error_function_args = error_function_args
         self.error_function_kwargs = error_function_kwargs
-        # optional noisy simulator: replaces the ideal simulation and the noise functions above
-        self.outcome_distribution_function = outcome_distribution_function
 
         if self.psi is not None:
             self.psi = np.array(self.psi)
@@ -156,8 +153,7 @@ class AquireConfig:
 
         # check noise and error functions
         self.test_noise_and_error_function()
-        if self.outcome_distribution_function is not None and not callable(self.outcome_distribution_function):
-            raise ValueError("outcome_distribution_function must be callable or None.")
+        pass
 
     def update_all(self):
         """
@@ -517,7 +513,6 @@ class Aquire:
         self.diagnostic_expected_outputs = []  # ideal outcome of every diagnostic shot, aligned with the states
         self.diagnostic_results = []
         self.diagnostic_data = np.zeros((self._H.n_paulis(), 2))
-        self._outcome_distributions = {}  # cache for config.outcome_distribution_function
 
         # checkpoints (some of the above data collected at specific points)
         self.covariance_graph_checkpoints = []
@@ -852,10 +847,8 @@ class Aquire:
         Changes
         -------
         self.diagnostic_circuits : list
-            Extended with the newly constructed diagnostic circuits.
-        self.diagnostic_circuits : list
-            In 'zero' and 'random' mode the measurement circuits with every H replaced by H^4; in 'mirror' mode the
-            mirror circuits C^-1 C.
+            Extended with the newly constructed diagnostic circuits: in 'zero' and 'random' mode the measurement
+            circuits with every H replaced by H^4; in 'mirror' mode the mirror circuits C^-1 C.
         self.diagnostic_states : list
             Extended with the newly constructed diagnostic states: |0...0> in 'zero' mode, uniformly random
             computational basis states in 'random' (the paper's method, App. D) and 'mirror' mode.
@@ -1038,41 +1031,6 @@ class Aquire:
                 self.data, self.H.weights, self.diagnostic_data,
                 circuit_repetitions=self.diagnostic_circuit_repetitions()))
 
-    def outcome_distribution(self, circuit: Circuit, state: np.ndarray, key: tuple,
-                             diagnostic: bool = False) -> np.ndarray:
-        """
-        Outcome probabilities of a circuit from config.outcome_distribution_function, cached.
-
-        The same clique always gives the same measurement (or diagnostic) circuit, so the distribution is computed once
-        per clique and state, identified by key.
-
-        Parameters
-        ----------
-        circuit : Circuit
-            The measurement or diagnostic circuit.
-        state : np.ndarray
-            The input state of the circuit.
-        key : tuple
-            Identifies the circuit for the cache, e.g. ("measurement", str(clique)).
-        diagnostic : bool, optional
-            Passed on to the function: True for diagnostic circuits.
-
-        Returns
-        -------
-        np.ndarray
-            The probability of every computational-basis outcome, normalised.
-        """
-        state = np.asarray(state)
-        key = key + (state.tobytes(),)
-        if key not in self._outcome_distributions:
-            pdf = np.asarray(self.config.outcome_distribution_function(circuit, state, diagnostic=diagnostic),
-                             dtype=float)
-            if pdf.shape != (int(np.prod(self.H.dimensions)),) or np.any(pdf < -1e-12):
-                raise ValueError("outcome_distribution_function must return one probability per outcome.")
-            pdf = np.clip(pdf, 0, None)
-            self._outcome_distributions[key] = pdf / pdf.sum()
-        return self._outcome_distributions[key]
-
     def simulate_measurement_results(self):
         """
         Simulate measurement results for newly allocated measurements.
@@ -1094,10 +1052,6 @@ class Aquire:
         simulated_measurement_results = []
         for aa in self.cliques_since_last_update():
             P1, C, _ = self.circuit_dictionary[str(aa)]
-            if self.config.outcome_distribution_function is not None:
-                pdf = self.outcome_distribution(C, self.config.psi, ("measurement", str(aa)))
-                simulated_measurement_results.append(sample_outcome(pdf, self.H.dimensions))
-                continue
             result = simulate_measurement(P1, self.config.psi, C)
             if self.config.enable_simulated_hardware_noise:
                 noise_probability = self.config.noise_probability_function(C, *self.config.noise_probability_args,
@@ -1147,11 +1101,6 @@ class Aquire:
         offset = len(self.diagnostic_results)
         for i, dsp_circuit in enumerate(self.diagnostic_circuits_since_last_update()):
             state = self.diagnostic_states[offset + i]          # indexed by shot, not by position in this round
-            if self.config.outcome_distribution_function is not None:
-                pdf = self.outcome_distribution(dsp_circuit, state, ("diagnostic", str(self.cliques[offset + i])),
-                                                diagnostic=True)
-                simulated_diagnostic_results.append(sample_outcome(pdf, self.H.dimensions))
-                continue
             result = simulate_measurement(self.H, state, dsp_circuit)
             noise_probability = self.config.noise_probability_function(dsp_circuit, *self.config.noise_probability_args,
                                                                        **self.config.noise_kwargs)
@@ -1426,11 +1375,6 @@ def simulate_measurement(paulisum: PauliSum, psi: list[float | complex] | list[f
     a1 = np.random.choice(np.prod(dims1), p=pdf)
     result = int_to_bases(a1, dims1)
     return result
-
-
-def sample_outcome(pdf: np.ndarray, dimensions: list[int]) -> np.ndarray:
-    """Draw one measurement outcome (the value of every qudit) from the outcome probabilities pdf."""
-    return int_to_bases(np.random.choice(len(pdf), p=pdf), dimensions)
 
 
 def plot_aquire(model: Aquire, filename: str | None = None):

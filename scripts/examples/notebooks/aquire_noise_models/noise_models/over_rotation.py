@@ -3,10 +3,10 @@ exp(-i theta (X + X^dagger)/2), with theta giving the matched process infidelity
 the same at every gate and every shot, one value for local gates and one for entangling
 gates. The rotation moves population between computational basis states.
 """
-from .simulator import NoiseModel, coherent_angle, coherent_unitary, matched_infidelity
+from .simulator import GateNoiseModel, coherent_angle, coherent_unitary, matched_infidelity
 
 
-class OverRotation(NoiseModel):
+class OverRotation(GateNoiseModel):
     name = "over_rotation"
     axis = "x"
 
@@ -19,7 +19,7 @@ class OverRotation(NoiseModel):
         theta = self.theta[kind]
         if not theta:
             return rho
-        key = (tuple(qudits), kind, id(sim))
+        key = (tuple(qudits), kind, tuple(sim.dims))
         if key not in self._unitaries:
             self._unitaries[key] = sim.local_unitary(qudits, lambda d: coherent_unitary(d, self.axis, theta))
         U = self._unitaries[key]

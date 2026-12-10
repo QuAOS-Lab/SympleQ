@@ -31,8 +31,8 @@ def plaquette_matrix(d, g2):
 def plaquette_hamiltonian(d=3, g2=0.01):
     """The plaquette as a PauliSum, without its identity string."""
     H = PauliSum.from_hilbert_space(plaquette_matrix(d, g2), [d, d, d], threshold=10)
-    keep = [i for i in range(H.n_paulis()) if np.any(np.asarray(H[i].x_exp)) or np.any(np.asarray(H[i].z_exp))]
-    return H[keep]
+    H.remove_trivial_paulis()
+    return H
 
 
 def product_state(d=3):

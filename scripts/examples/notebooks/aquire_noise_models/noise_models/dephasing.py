@@ -4,10 +4,10 @@ basis state, so AQUIRE's diagnostics (the measurement circuit run on a computati
 with every H replaced by H^4) only see it inside their H^4 groups, not after the circuit's S and CX gates.
 p gives the matched process infidelity r: p = r / (1 - 1/d_S).
 """
-from .simulator import NoiseModel, dephasing_probability, matched_infidelity
+from .simulator import ProbabilityModel, dephasing_probability, matched_infidelity
 
 
-class Dephasing(NoiseModel):
+class Dephasing(ProbabilityModel):
     name = "dephasing"
 
     def __init__(self, strength=1.0, d=3):
@@ -17,6 +17,3 @@ class Dephasing(NoiseModel):
     def after_gate(self, sim, rho, qudits, kind):
         p = self.p[kind]
         return (1 - p) * rho + p * sim.dephase(rho, qudits) if p else rho
-
-    def describe(self):
-        return f"dephasing: p_local={self.p['local']:.5f}, p_entangling={self.p['entangling']:.4f}"
