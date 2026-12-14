@@ -275,7 +275,16 @@ class NoiseModel(ABC):
             raise ValueError("Noise model must act on at least one qudit.")
 
         dimension = dimensions[qudits[0]]
-        if not np.all(dimensions[qudits] == dimension):
+        qs = []
+        for q in qudits:
+            if isinstance(q, int):
+                if q not in qs:
+                    qs.append(q)
+            else:
+                for i in q:
+                    if i not in qs:
+                        qs.append(i)
+        if not np.all(dimensions[qs] == dimension):
             raise ValueError(f"Noise model must act on qudits with equal dimensions ( got {dimensions[qudits]}).")
 
         kraus_n_qudits = self.n_qudits()
