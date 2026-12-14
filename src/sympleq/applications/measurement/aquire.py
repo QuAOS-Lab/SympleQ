@@ -507,6 +507,7 @@ class Aquire:
         self.diagnostic_state_preparation_circuits = []
         self.diagnostic_states = []
         self.diagnostic_results = []
+        self.expected_diagnostic_results = []
         self.diagnostic_data = np.zeros((self._H.n_paulis(), 2))
 
         # checkpoints (some of the above data collected at specific points)
@@ -847,10 +848,11 @@ class Aquire:
         n = len(self.diagnostic_circuits)
         diagnostic_circuit_list = construct_diagnostic_circuits(self.circuits[n:])
         self.diagnostic_circuits += diagnostic_circuit_list
-        diagnostic_state_list, dsp_circuits_list = construct_diagnostic_states(diagnostic_circuit_list,
-                                                                               mode=self.config.diagnostic_mode)
+        diagnostic_state_list, dsp_circuits_list, expected_results = construct_diagnostic_states(diagnostic_circuit_list,
+                                                                                                 mode=self.config.diagnostic_mode)
         self.diagnostic_states += diagnostic_state_list
         self.diagnostic_state_preparation_circuits += dsp_circuits_list
+        self.expected_diagnostic_results += expected_results
         return diagnostic_circuit_list, dsp_circuits_list
 
     def update_covariance_graph(self):

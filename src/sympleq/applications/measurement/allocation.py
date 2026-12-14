@@ -5,6 +5,7 @@ from sympleq.core.paulis import PauliSum
 from sympleq.applications.measurement.covariance_graph import graph
 from sympleq.core.circuits import Circuit
 from sympleq.core.circuits.gates import GATES
+from sympleq import int_to_bases
 
 # Convenience aliases
 H = GATES.H
@@ -529,7 +530,7 @@ def construct_diagnostic_circuits(circuit_list: list[Circuit]) -> list[Circuit]:
 
 
 def construct_diagnostic_states(diagnostic_circuits: list[Circuit],
-                                mode: str = 'zero') -> tuple[list[np.ndarray], list[Circuit]]:
+                                mode: str = 'zero') -> tuple[list[np.ndarray], list[Circuit],list[np.ndarray]]:
     """
     Constructs a list of diagnostic states (for hardware error measurements) from a given list of diagnostic circuits.
 
@@ -553,9 +554,30 @@ def construct_diagnostic_states(diagnostic_circuits: list[Circuit],
         state[0] = 1
         state = np.array(state)
         state_preparation_circuits = [Circuit.empty(diagnostic_circuits[0].dimensions)] * len(diagnostic_circuits)
-        return ([state] * len(diagnostic_circuits), state_preparation_circuits)
+        results = [np.zeros(np.prod(diagnostic_circuits[0].dimensions))] * len(diagnostic_circuits)
+        return ([state] * len(diagnostic_circuits), state_preparation_circuits, results)
     elif mode == 'random':
-        raise Exception('Random diagnostic states not yet implemented')
+        states = []
+        state_preparation_circuits = []
+        results = []
+        for i, circ in enumerate(diagnostic_circuits):
+            dim = circ.dimensions
+            n = int(np.prod(dim))
+            rand_index = random.randint(0, n - 1)
+            state = np.zeros(n)
+            state[rand_index] = 1
+            X_distribution = int_to_bases(rand_index, dim)
+            gate_list = [GATES.X] * sum(X_distribution)
+            qudit_indices = []
+            for i in range(len(X_distribution)):
+                qudit_indices += [tuple([i])]*X_distribution[i]
+            C = Circuit.from_gates_and_qudits(dimensions=dim, gates=gate_list, qudit_indices=qudit_indices)
+
+            states.append(state)
+            state_preparation_circuits.append(C)
+
+            # results.append(np.zeros(np.prod(dim)))
+        return (states, state_preparation_circuits, results)
     else:
         raise Exception('Diagnostic state mode not recognized')
 
