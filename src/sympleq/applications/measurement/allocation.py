@@ -442,7 +442,7 @@ def update_data(xxx: list[list[int]], rr: list[np.ndarray], X: np.ndarray, D: di
     return X
 
 
-def update_diagnostic_data(cliques: list[list[int]], diagnostic_results: list[np.ndarray],
+def update_diagnostic_data(cliques: list[list[int]], diagnostic_results: list[np.ndarray], expected_results: list[np.ndarray],
                            diagnostic_data: np.ndarray, mode: str = 'zero') -> np.ndarray:
     """
     Updates the given diagnostic data matrix with the given measurement results and PauliSums.
@@ -453,6 +453,8 @@ def update_diagnostic_data(cliques: list[list[int]], diagnostic_results: list[np
         The list of PauliSum keys to be updated.
     diagnostic_results : list[np.ndarray]
         The list of measurement results to be updated.
+    expected_results : list[np.ndarray]
+        The list of expected measurement results to be updated.
     diagnostic_data : np.ndarray
         The diagnostic data matrix to be updated.
     mode : str, default='zero'
@@ -470,6 +472,11 @@ def update_diagnostic_data(cliques: list[list[int]], diagnostic_results: list[np
             else:
                 diagnostic_data[cliques[i], 1] += 1
     elif mode == 'random':
+        for i in range(len(diagnostic_results)):
+            if np.all(diagnostic_results[i] == expected_results[i]):
+                diagnostic_data[cliques[i], 1] += 1
+            else:
+                diagnostic_data[cliques[i], 0] += 1
         raise Exception('Random diagnostic states not yet implemented')
     else:
         raise Exception('Diagnostic state mode not recognized')
@@ -575,8 +582,14 @@ def construct_diagnostic_states(diagnostic_circuits: list[Circuit],
 
             states.append(state)
             state_preparation_circuits.append(C)
-
-            # results.append(np.zeros(np.prod(dim)))
+            # compute results by working through the cnot gates acting on the X_distribution
+            rd = np.copy(X_distribution)
+            for i, gates in enumerate(circ.gates):
+                if gates.name == 'CX':
+                    control_qudit = circ.qudit_indices[i][0]
+                    target_qudit = circ.qudit_indices[i][1]
+                    rd[target_qudit] = (rd[target_qudit] + rd[control_qudit]) % dim[target_qudit]
+            results.append(rd)
         return (states, state_preparation_circuits, results)
     else:
         raise Exception('Diagnostic state mode not recognized')

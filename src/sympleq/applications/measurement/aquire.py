@@ -714,6 +714,7 @@ class Aquire:
             # technically one can use that data to build up the next one, but this is simpler right now
             data = update_diagnostic_data(self.cliques[:s],
                                           self.diagnostic_results[:s],
+                                          self.expected_diagnostic_results[:s],
                                           data,
                                           mode=self.config.diagnostic_mode)
         if len(shot) == 1:
@@ -990,9 +991,11 @@ class Aquire:
                 break
             start = self.update_steps[i - 1] if i > 0 else 0
             new_cliques = self.cliques[start:self.update_steps[i]]
+            new_exp_diag_results = self.expected_diagnostic_results[start:self.update_steps[i]]
             new_diagnostic_results = self.diagnostic_results[start:self.update_steps[i]]
             self.diagnostic_data = update_diagnostic_data(new_cliques,
                                                           new_diagnostic_results,
+                                                          new_exp_diag_results,
                                                           self.diagnostic_data,
                                                           mode=self.config.diagnostic_mode)
             if self.config.enable_debug_checks:
@@ -1085,8 +1088,10 @@ class Aquire:
                 break
             new_cliques = self.cliques[self.update_steps[i - 1]:self.update_steps[i]]
             new_diagnostic_results = self.diagnostic_results[self.update_steps[i - 1]:self.update_steps[i]]
+            new_exp_diag_results = self.expected_diagnostic_results[self.update_steps[i - 1]:self.update_steps[i]]
             self.diagnostic_data = update_diagnostic_data(new_cliques,
                                                           new_diagnostic_results,
+                                                          new_exp_diag_results,
                                                           self.diagnostic_data,
                                                           mode=self.config.diagnostic_mode)
             if self.config.enable_debug_checks:
