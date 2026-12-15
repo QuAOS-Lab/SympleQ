@@ -100,8 +100,9 @@ def success_volumes(
     grid_path: Path,
     *,
     native: bool = False,
+    sigma: float = 2.0,
 ) -> tuple[float, float, float]:
-    """Return mean, lower-2-sigma, and upper-2-sigma success volumes.
+    """Return mean, lower, and upper success volumes at the given sigma level.
 
     Native PULSE grids store their monotonic gate-count boundaries explicitly.
     FLARE grids instead define success by thresholding latent mean and its
@@ -111,11 +112,16 @@ def success_volumes(
         gates_grid = np.asarray(grid["gates_grid"], dtype=float)
 
         if native:
-            boundaries = (
-                np.asarray(grid["native_boundary_mean"], dtype=float),
-                np.asarray(grid["native_boundary_lower_2sigma"], dtype=float),
-                np.asarray(grid["native_boundary_upper_2sigma"], dtype=float),
-            )
+            mean_boundary = np.asarray(grid["native_boundary_mean"], dtype=float)
+            if sigma == 2.0:
+                lower = np.asarray(grid["native_boundary_lower_2sigma"], dtype=float)
+                upper = np.asarray(grid["native_boundary_upper_2sigma"], dtype=float)
+            else:
+                log_boundary = np.asarray(grid["native_log_boundary_mean"], dtype=float)
+                log_std = np.sqrt(np.maximum(grid["native_log_boundary_variance"], 0.0))
+                lower = np.exp(log_boundary - sigma * log_std)
+                upper = np.exp(log_boundary + sigma * log_std)
+            boundaries = (mean_boundary, lower, upper)
             success_masks = [
                 np.isfinite(boundary)[..., np.newaxis]
                 & (gates_grid <= boundary[..., np.newaxis])
@@ -135,8 +141,8 @@ def success_volumes(
                 finite & (field >= latent_target)
                 for field in (
                     latent_mean,
-                    latent_mean - 2.0 * latent_std,
-                    latent_mean + 2.0 * latent_std,
+                    latent_mean - sigma * latent_std,
+                    latent_mean + sigma * latent_std,
                 )
             ]
 
@@ -201,7 +207,12 @@ def grid_path_for_json(json_path: Path, *, native: bool) -> Path:
     return seed_dir / "ActualGR_grid" / f"{json_path.stem}_gp_grid_3d.npz"
 
 
-def load_seed_results(root: Path, *, native: bool) -> dict[str, np.ndarray]:
+def load_seed_results(
+    root: Path,
+    *,
+    native: bool,
+    sigma: float = 2.0,
+) -> dict[str, np.ndarray]:
     """Load each seed's ``(HQC, mean, lower, upper, shots)`` trajectory."""
     results: dict[str, np.ndarray] = {}
     for seed_dir in sorted(root.glob("seed_*")):
@@ -212,7 +223,7 @@ def load_seed_results(root: Path, *, native: bool) -> dict[str, np.ndarray]:
             grid_path = grid_path_for_json(json_path, native=native)
             if not grid_path.exists():
                 continue
-            mean, lower, upper = success_volumes(grid_path, native=native)
+            mean, lower, upper = success_volumes(grid_path, native=native, sigma=sigma)
             rows.append(
                 (
                     hqc_for_json(json_path),
@@ -272,7 +283,7 @@ def add_final_reference(
     shade_bounds: bool = False,
     bounds_alpha: float = 0.18,
 ) -> None:
-    """Add the accumulated mean and its two-sigma volume limits."""
+    """Add the accumulated mean and the supplied volume limits."""
     mean, lower, upper = volumes
     ax.axhline(
         mean,

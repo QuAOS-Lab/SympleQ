@@ -1,11 +1,11 @@
 """Assemble the Plot 1 building blocks into one publication figure.
 
-The volume panels use broken linear y-axes and share one legend. The
+The volume panels use broken linear y-axes and share one legend. All
+uncertainty bounds in this figure use one standard deviation. The
 representative inset helpers are retained, but their call is commented out.
-All-seed comparisons remain separate
-building blocks in plot1.py. The existing grids are rendered in memory
-with larger labels and one shared legend for the eight 3-D panels. Only the
-combined PDF is saved.
+Below the curves, each device shows one final representative 3-D grid:
+PULSE for H2-1 and FLARE for H2-2. The two grids share one legend.
+All-seed comparisons remain separate in plot1.py. Only the combined PDF is saved.
 """
 
 from __future__ import annotations
@@ -31,7 +31,6 @@ PAGE_WIDTH = 1200.0
 PAGE_HEIGHT = 900.0
 PAGE_MARGIN = 8.0
 COLUMN_GAP = 8.0
-SUBPANEL_GAP = 4.0
 TOP_PANEL_HEIGHT = 340.0
 TOP_PANEL_MARGIN = 4.0
 ROW_GAP = 5.0
@@ -50,9 +49,10 @@ INSET_TICK_LABELSIZE = 8
 GRID_AXIS_LABELSIZE = 20
 GRID_TICK_LABELSIZE = 15
 SHOW_INSET_AXIS_LABELS = False
-VOLUME_UPPER_LIMITS = (45, 60)
+VOLUME_UPPER_LIMITS = (48, 54)
 VOLUME_LOWER_LIMITS = (14, 40)
 VOLUME_HEIGHT_RATIOS = (85, 15)
+FINAL_GRID_METHODS = {"H2-1": "pulse", "H2-2": "flare"}
 
 # Bounds are in parent-axis coordinates: left, bottom, width, height.
 INSET_BOUNDS = (0.50, 0.10, 0.47, 0.46)
@@ -102,8 +102,8 @@ def selected_seeds(
 def load_device_data(device: str) -> dict[str, object]:
     """Load existing per-seed and accumulated grids for one device."""
     pulse_root, flare_root, accumulated_root = plot1.VOLUME_ROOTS[device]
-    pulse_results = plot1.load_seed_results(pulse_root, native=True)
-    flare_results = plot1.load_seed_results(flare_root, native=False)
+    pulse_results = plot1.load_seed_results(pulse_root, native=True, sigma=1.0)
+    flare_results = plot1.load_seed_results(flare_root, native=False, sigma=1.0)
     pulse_grid = plot1.latest_accumulated_grid(
         accumulated_root,
         device,
@@ -118,8 +118,8 @@ def load_device_data(device: str) -> dict[str, object]:
     return {
         "pulse_results": pulse_results,
         "flare_results": flare_results,
-        "pulse_final": plot1.success_volumes(pulse_grid, native=True),
-        "flare_final": plot1.success_volumes(flare_grid),
+        "pulse_final": plot1.success_volumes(pulse_grid, native=True, sigma=1.0),
+        "flare_final": plot1.success_volumes(flare_grid, sigma=1.0),
         "pulse_seed": seeds[0],
         "flare_seed": seeds[1],
         "pulse_measurement_seed": seeds[2],
@@ -327,9 +327,7 @@ def volume_panels_pdf(
         )
         upper_ax.set_ylim(*VOLUME_UPPER_LIMITS)
         lower_ax.set_ylim(*VOLUME_LOWER_LIMITS)
-        upper_ax.set_ylim(45, 58)
         lower_ax.set_ylim(14, 30)
-        # upper_ax.set_yticks([45, 50, 55])
         lower_ax.set_yticks([20, 30])
         upper_ax.set_xlabel("")
         upper_ax.set_ylabel("")
@@ -362,7 +360,7 @@ def volume_panels_pdf(
     by_label = dict(zip(labels, handles))
     legend_content = shared_legend_pdf(
         [by_label[label] for label in LEGEND_LABELS],
-        LEGEND_LABELS,
+        [label.replace("Final volume", "Absolute volume", 1) for label in LEGEND_LABELS],
         handlelength=2.6,
     )
     return panels, legend_content
@@ -443,19 +441,18 @@ def grid_panel_pdf(
     json_path: Path,
     grid_path: Path,
     *,
-    name: str,
+    native: bool,
 ) -> tuple[bytes, dict[str, object]]:
     """Style a stored grid in memory and collect its real legend handles."""
     plotter = plot1.plot3d
-    plotter.SHOW_ONE_SIGMA_SURFACES = False
-    plotter.SHOW_TWO_SIGMA_SURFACES = True
+    plotter.SHOW_ONE_SIGMA_SURFACES = True
+    plotter.SHOW_TWO_SIGMA_SURFACES = False
     plotter.SHOW_MEASURED_POINTS = True
-    native = name.startswith("pulse")
     method = "PULSE" if native else "FLARE"
     fig = plotter.plot_fle_isosurface_3d_matplotlib(
         json_path=json_path,
         grid_path=grid_path,
-        xlim=(0.1, 1.0 if name == "flare_final" else 0.97),
+        xlim=(0.1, 0.97 if native else 1.0),
         ylim=(20, 56),
         zlim=(2.0, 3.50),
         show_legend=False,
@@ -549,17 +546,10 @@ def build_combined_figure(output_path: Path = OUTPUT_PATH) -> Path:
         PAGE_WIDTH - 2.0 * PAGE_MARGIN - COLUMN_GAP
     ) / 2.0
     row_top = volume_legend_target.y1 + ROW_GAP
-    row_height = (
-        grid_legend_target.y0 - row_top - 2.0 * ROW_GAP
-    ) / 2.0
-
-    panel_labels = {
-        "H2-1": ("a(2.1)", "a(2.2)", "a(3.1)", "a(3.2)"),
-        "H2-2": ("b(2.1)", "b(2.2)", "b(3.1)", "b(3.2)"),
-    }
     shared_grid_handles = {}
     for column, device in enumerate(("H2-1", "H2-2")):
         column_x = PAGE_MARGIN + column * (column_width + COLUMN_GAP)
+        panel_letter = "ab"[column]
         top_target = pymupdf.Rect(
             column_x + TOP_PANEL_MARGIN,
             PAGE_MARGIN,
@@ -578,48 +568,32 @@ def build_combined_figure(output_path: Path = OUTPUT_PATH) -> Path:
                 column_x + column_width,
                 top_target.y1,
             ),
-            f"{'ab'[column]}(1)",
-        )
-        subpanel_width = (column_width - SUBPANEL_GAP) / 2.0
-        pulse_root, flare_root, _ = plot1.VOLUME_ROOTS[device]
-        inputs = plot1.selected_grid_inputs(
-            pulse_root,
-            flare_root,
-            device_data[device]["pulse_seed"],
-            device_data[device]["flare_seed"],
+            f"{panel_letter}(1)",
         )
 
-        for index, (name, label) in enumerate(
-            zip(
-                ("pulse_intermediate", "pulse_final", "flare_intermediate", "flare_final"),
-                panel_labels[device],
-            )
-        ):
-            row = index // 2
-            subcolumn = index % 2
-            x0 = column_x + subcolumn * (subpanel_width + SUBPANEL_GAP)
-            y0 = row_top + row * (row_height + ROW_GAP)
-            target = pymupdf.Rect(
-                x0,
-                y0,
-                x0 + subpanel_width,
-                y0 + row_height,
-            )
-            json_path, grid_path = inputs[name]
-            content, legend_handles = grid_panel_pdf(
-                json_path,
-                grid_path,
-                name=name,
-            )
-            shared_grid_handles.update(legend_handles)
-            content_target = pymupdf.Rect(
-                target.x0,
-                target.y0 + PANEL_LABEL_HEIGHT,
-                target.x1,
-                target.y1,
-            )
-            place_pdf_bytes(page, content_target, content, trim_margins=True)
-            add_panel_label(page, target, label)
+        method = FINAL_GRID_METHODS[device]
+        native = method == "pulse"
+        pulse_root, flare_root, _ = plot1.VOLUME_ROOTS[device]
+        seed_dir = (pulse_root if native else flare_root) / device_data[device][
+            f"{method}_seed"
+        ]
+        checkpoints = sorted((seed_dir / "ActualGR").glob("*_actual_gates.json"))
+        if not checkpoints:
+            raise FileNotFoundError(f"No actual-GR checkpoints under {seed_dir}")
+        json_path = max(checkpoints, key=plot1.hqc_for_json)
+        grid_path = plot1.grid_path_for_json(json_path, native=native)
+        content, legend_handles = grid_panel_pdf(json_path, grid_path, native=native)
+        shared_grid_handles.update(legend_handles)
+
+        target = pymupdf.Rect(
+            column_x, row_top,
+            column_x + column_width, grid_legend_target.y0 - ROW_GAP,
+        )
+        content_target = pymupdf.Rect(
+            target.x0, target.y0 + PANEL_LABEL_HEIGHT, target.x1, target.y1,
+        )
+        place_pdf_bytes(page, content_target, content, trim_margins=True)
+        add_panel_label(page, target, f"{panel_letter}(2)")
 
     for column in range(2):
         x0 = PAGE_MARGIN + column * (column_width + COLUMN_GAP)
