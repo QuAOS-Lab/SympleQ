@@ -477,7 +477,6 @@ def update_diagnostic_data(cliques: list[list[int]], diagnostic_results: list[np
                 diagnostic_data[cliques[i], 1] += 1
             else:
                 diagnostic_data[cliques[i], 0] += 1
-        raise Exception('Random diagnostic states not yet implemented')
     else:
         raise Exception('Diagnostic state mode not recognized')
     return diagnostic_data
@@ -561,7 +560,7 @@ def construct_diagnostic_states(diagnostic_circuits: list[Circuit],
         state[0] = 1
         state = np.array(state)
         state_preparation_circuits = [Circuit.empty(diagnostic_circuits[0].dimensions)] * len(diagnostic_circuits)
-        results = [np.zeros(np.prod(diagnostic_circuits[0].dimensions))] * len(diagnostic_circuits)
+        results = [np.zeros(len(diagnostic_circuits[0].dimensions))] * len(diagnostic_circuits)
         return ([state] * len(diagnostic_circuits), state_preparation_circuits, results)
     elif mode == 'random':
         states = []
