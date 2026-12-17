@@ -854,6 +854,11 @@ class Aquire:
         self.diagnostic_states += diagnostic_state_list
         self.diagnostic_state_preparation_circuits += dsp_circuits_list
         self.expected_diagnostic_results += expected_results
+        if self.config.enable_debug_checks:
+            comp_lists = [self.diagnostic_circuits, self.diagnostic_states, self.diagnostic_state_preparation_circuits,
+                          self.expected_diagnostic_results]
+            if not np.all([len(l1) == len(l2) for l1 in comp_lists for l2 in comp_lists]):
+                raise Exception('Unequal lengths in diagnostic lists')
         return diagnostic_circuit_list, dsp_circuits_list
 
     def update_covariance_graph(self):
@@ -1070,8 +1075,9 @@ class Aquire:
             raise Exception("State psi not provided, cannot simulate measurement results.")
         self.config.enable_diagnostics = True
         simulated_diagnostic_results = []
+        n = len(self.diagnostic_results)
         for i, dsp_circuit in enumerate(self.diagnostic_circuits_since_last_update()):
-            result = simulate_measurement(self.H, self.diagnostic_states[i], dsp_circuit)
+            result = simulate_measurement(self.H, self.diagnostic_states[n+i], dsp_circuit)
             noise_probability = self.config.noise_probability_function(dsp_circuit, *self.config.noise_probability_args,
                                                                        **self.config.noise_kwargs)
 
@@ -1086,9 +1092,10 @@ class Aquire:
             i = len(self.systematic_variance)
             if self.update_steps[i] > len(self.diagnostic_results):
                 break
-            new_cliques = self.cliques[self.update_steps[i - 1]:self.update_steps[i]]
-            new_diagnostic_results = self.diagnostic_results[self.update_steps[i - 1]:self.update_steps[i]]
-            new_exp_diag_results = self.expected_diagnostic_results[self.update_steps[i - 1]:self.update_steps[i]]
+            start = self.update_steps[i - 1] if i > 0 else 0
+            new_cliques = self.cliques[start:self.update_steps[i]]
+            new_diagnostic_results = self.diagnostic_results[start:self.update_steps[i]]
+            new_exp_diag_results = self.expected_diagnostic_results[start:self.update_steps[i]]
             self.diagnostic_data = update_diagnostic_data(new_cliques,
                                                           new_diagnostic_results,
                                                           new_exp_diag_results,
@@ -1336,10 +1343,12 @@ class Aquire:
 
 
 def simulate_measurement(paulisum: PauliSum, psi: list[float | complex] | list[float] | list[complex] | np.ndarray,
-                         circuit: Circuit) -> np.ndarray:
+                         circuit: Circuit, debug=False) -> np.ndarray:
     # Simulate measurement
     psi_diag = circuit.unitary() @ psi
     pdf = np.abs(psi_diag * psi_diag.conj())
+    if debug:
+        print('pdf',pdf)
     dims1 = paulisum.dimensions
     a1 = np.random.choice(np.prod(dims1), p=pdf)
     result = int_to_bases(a1, dims1)
