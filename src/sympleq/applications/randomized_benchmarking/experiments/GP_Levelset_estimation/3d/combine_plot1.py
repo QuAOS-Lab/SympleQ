@@ -35,6 +35,7 @@ TOP_PANEL_HEIGHT = 340.0
 TOP_PANEL_MARGIN = 4.0
 ROW_GAP = 5.0
 PANEL_LABEL_HEIGHT = 18.0
+GRID_PANEL_SCALE = 1
 VOLUME_LEGEND_HEIGHT = 36.0
 GRID_LEGEND_HEIGHT = 36.0
 DEVICE_BOX_LINEWIDTH = 1.0
@@ -589,8 +590,14 @@ def build_combined_figure(output_path: Path = OUTPUT_PATH) -> Path:
             column_x, row_top,
             column_x + column_width, grid_legend_target.y0 - ROW_GAP,
         )
+        inset = (1.0 - GRID_PANEL_SCALE) / 2.0
+        pad_x = inset * target.width
+        pad_y = inset * (target.height - PANEL_LABEL_HEIGHT)
         content_target = pymupdf.Rect(
-            target.x0, target.y0 + PANEL_LABEL_HEIGHT, target.x1, target.y1,
+            target.x0 + pad_x,
+            target.y0 + PANEL_LABEL_HEIGHT + pad_y,
+            target.x1 - pad_x,
+            target.y1 - pad_y,
         )
         place_pdf_bytes(page, content_target, content, trim_margins=True)
         add_panel_label(page, target, f"{panel_letter}(2)")
